@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from domain.contract import require_bool, require_text, require_int
+from domain import regions
 
 from runtime.errors import BusinessError
 
@@ -12,7 +13,10 @@ from runtime.errors import BusinessError
 def derive(conn, region, scale):
     if scale < 500:
         raise BusinessError("Scale too coarse for cadastral boundary", code="domain_rejection")
-    return {"rank": 1, "score": min(100, 70 + len(region) * 5)}
+    # Score the canonical work area: a full administrative name must not earn a
+    # higher roster score than the short name for the same area.
+    canonical = regions.canonical(region)
+    return {"rank": 1, "score": min(100, 70 + len(canonical) * 5)}
 
 
 def current(conn, reference):

@@ -11,11 +11,15 @@
 | 地块边界 | `parcel` | parcel_no, sheet_key, vertices | rank, score |
 | 撤测变更单 | `change` | parcel_key, reason, approved | rank, score |
 | 发布快照 | `snapshot` | change_key, generation, active | rank, score |
+| 实勘记录 | `inspection` | task, change, outcome | outcome |
+| 复测意见 | `signoff` | task | opinion, missed_rework, wasted_trips |
+| 名册 | `roster` | after, limit | entries, totals |
 
 首次启动需要 Python 3.11.2，无需安装依赖。数据库默认写到 `data/service.sqlite3`。
 
 ```sh
 python3 -m app seed
+python3 -m app scenario
 python3 -m app demo
 python3 -m app commands --role operator
 python3 -m app call inspect-snapshot --body '{"ref": "snap-18"}' 
@@ -28,7 +32,7 @@ HTTP 的 `POST /session` 接收 `role` 与 `password`，业务指令由 `POST /c
 
 每个业务命令都有 `inspect-`、`history-`、`withdraw-` 和 `list-` 对应入口。首次登记使用 0 版；更新携带 `expected_revision`。查询会逐层核对发布或撤回记录。只有管理角色可撤回记录，历史读取限于操作和管理角色。
 
-运行说明见 [HTTP 命令](docs/http.md)、[持久化](docs/persistence.md)、[业务操作](docs/workflow.md)。采用 MIT 许可证。
+运行说明见 [HTTP 命令](docs/http.md)、[持久化](docs/persistence.md)、[业务操作](docs/workflow.md)、[实勘与复测签字](docs/fieldwork.md)。采用 MIT 许可证。
 
 
 ## 在线接口

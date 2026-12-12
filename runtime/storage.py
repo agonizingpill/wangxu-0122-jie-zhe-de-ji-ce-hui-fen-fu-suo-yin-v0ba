@@ -3,11 +3,56 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sqlite3
+import threading
 
 from runtime.errors import BusinessError
 
 BASE = Path(__file__).resolve().parents[1]
 DOMAIN = BASE / "domain"
+POOL_LIMIT = 4
+
+
+class _Pool:
+    """Reuse warm connections so per-command latency is not dominated by WAL
+    setup and teardown.  Checkout is exclusive, so a pooled connection is only
+    ever used by one caller at a time."""
+
+    def __init__(self, limit=POOL_LIMIT):
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.idle = {}
+
+    def checkout(self, path):
+        key = str(path)
+        with self.lock:
+            stack = self.idle.get(key)
+            while stack:
+                conn = stack.pop()
+                try:
+                    conn.execute("SELECT 1")
+                    return conn
+                except sqlite3.Error:
+                    conn.close()
+        return None
+
+    def checkin(self, path, conn):
+        key = str(path)
+        with self.lock:
+            stack = self.idle.setdefault(key, [])
+            if len(stack) < self.limit:
+                stack.append(conn)
+                return
+        conn.close()
+
+    def clear(self):
+        with self.lock:
+            stacks, self.idle = self.idle, {}
+        for stack in stacks.values():
+            for conn in stack:
+                conn.close()
+
+
+POOL = _Pool()
 
 
 def location():
@@ -29,18 +74,19 @@ def statements(path):
 def initialize(conn):
     schema = DOMAIN / "schema.sql"
     migrations = sorted((DOMAIN / "migrations").glob("*.sql"))
+    planned = [("schema:domain", schema), *((f"schema:{p.name}", p) for p in migrations)]
     known = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_metadata'"
     ).fetchone()
-    if known and not migrations and conn.execute(
-        "SELECT 1 FROM service_metadata WHERE name='schema:domain'"
-    ).fetchone():
-        return
+    if known:
+        applied = {row[0] for row in conn.execute("SELECT name FROM service_metadata")}
+        if all(key in applied for key, path in planned if path.is_file()):
+            return
     conn.execute("BEGIN IMMEDIATE")
     try:
         for sql in statements(BASE / "runtime" / "schema.sql"):
             conn.execute(sql)
-        for key, path in [("schema:domain", schema), *((f"schema:{p.name}", p) for p in migrations)]:
+        for key, path in planned:
             if not path.is_file() or conn.execute(
                 "SELECT 1 FROM service_metadata WHERE name=?", (key,),
             ).fetchone():
@@ -64,6 +110,10 @@ def connect(path=None):
         conn.execute("PRAGMA busy_timeout=8000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA journal_mode=WAL")
+        # WAL + NORMAL is durable across process crashes and cannot corrupt the
+        # store; it only risks losing the last commits on an OS-level power cut.
+        # It keeps single-row sign-off commits well under the station's budget.
+        conn.execute("PRAGMA synchronous=NORMAL")
         initialize(conn)
     except BaseException:
         conn.close()
@@ -73,7 +123,12 @@ def connect(path=None):
 
 @contextmanager
 def transaction(path=None, *, write=True):
-    conn = connect(path)
+    path = Path(path) if path is not None else location()
+    pooled = str(path) != ":memory:"
+    conn = POOL.checkout(path) if pooled else None
+    if conn is None:
+        conn = connect(path)
+        pooled = pooled and str(path) != ":memory:"
     try:
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield conn
@@ -85,4 +140,7 @@ def transaction(path=None, *, write=True):
         conn.rollback()
         raise
     finally:
-        conn.close()
+        if pooled:
+            POOL.checkin(path, conn)
+        else:
+            conn.close()

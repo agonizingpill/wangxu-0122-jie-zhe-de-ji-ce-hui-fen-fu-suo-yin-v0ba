@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from domain import surveys, sheets, parcels, changes, grid_reader, snapshots
+from domain import surveys, sheets, parcels, changes, grid_reader, snapshots, fieldwork, signoffs
 from runtime.errors import BusinessError
 
 DATA = Path(__file__).resolve().parents[1] / "fixtures" / "desk.json"
@@ -31,6 +31,12 @@ def seed(conn):
     return {"examples": len(source), "desk": 'snap-18'}
 
 
+def scenario(conn):
+    if surveys.current(conn, "task-v4-01") is None:
+        return fieldwork.install(conn)
+    return {"evidence": [], "pending": [], "next_grid": None}
+
+
 def demo(conn):
     source = samples()
     target = source['snapshots']["ref"]
@@ -40,4 +46,9 @@ def demo(conn):
     reference = source['surveys']["ref"]
     stop = surveys.withdraw(conn, {"ref": reference, "expected_revision": 1, "reason": "source change"}, "admin")
     now = snapshots.inspect(conn, {"ref": target}, "viewer")
-    return {"result": clean, "dirty": dirty, "source_revision": stop, "current_view": now}
+    plan = scenario(conn)
+    signed = signoffs.apply(conn, {"ref": "sign-task-v6-01", "task": "task-v6-01"}, "operator")
+    board = signoffs.roster(conn, {}, "viewer")
+    return {"result": clean, "dirty": dirty, "source_revision": stop, "current_view": now,
+            "field_evidence": len(plan["evidence"]), "pending_tasks": len(plan["pending"]),
+            "signed_opinion": signed, "roster_totals": board["totals"]}
